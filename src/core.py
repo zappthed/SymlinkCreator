@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import errno
+import heapq
 import json
 import os
 import re
@@ -59,6 +60,20 @@ class LinkInfo:
 
 
 # --------------------------------------------------------------------------- #
+# Sorting
+# --------------------------------------------------------------------------- #
+_DIGITS = re.compile(r"(\d+)")
+
+
+def natural_key(text: str) -> tuple:
+    """Sort key that ignores case and compares runs of digits as numbers."""
+    # Splitting on a captured group alternates text and digits, always starting
+    # with text, so two keys never compare a number with a string.
+    parts = _DIGITS.split(text.casefold())
+    return tuple(int(part) if i % 2 else part for i, part in enumerate(parts))
+
+
+# --------------------------------------------------------------------------- #
 # Paths
 # --------------------------------------------------------------------------- #
 _PS_ENV = re.compile(r"\$env:([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
@@ -90,6 +105,37 @@ def expand_path(raw: str) -> str:
     if text == "~" or text.startswith(("~/", "~\\")):
         text = os.path.expanduser("~") + text[1:]
     return os.path.abspath(os.path.normpath(text))
+
+
+def suggest_paths(raw: str, folders_only: bool = False, limit: int = 10) -> list[str]:
+    """Names on disk that complete the path being typed, folders first.
+
+    Each result keeps the typed text up to its last separator, so variables
+    stay as written.  Anything that cannot be listed gives no suggestions.
+    """
+    text = (raw or "").lstrip().lstrip("\"'").lstrip()
+    cut = max(text.rfind("\\"), text.rfind("/")) + 1
+    if not cut:
+        return []
+    head, prefix = text[:cut], text[cut:].casefold()
+
+    def matches(entries) -> Iterator[tuple[bool, str]]:
+        for entry in entries:
+            if not entry.name.casefold().startswith(prefix):
+                continue
+            try:
+                is_dir = entry.is_dir()  # follows symlinks; a junction always counts as a folder
+            except OSError:
+                is_dir = False
+            if is_dir or not folders_only:
+                yield is_dir, entry.name
+
+    try:
+        with os.scandir(expand_path(head)) as entries:
+            best = heapq.nsmallest(limit, matches(entries), key=lambda m: (not m[0], natural_key(m[1])))
+    except (OSError, ValueError):
+        return []
+    return [head + name + (head[-1] if is_dir else "") for is_dir, name in best]
 
 
 def strip_extended_prefix(path: str) -> str:

@@ -17,15 +17,6 @@ except tk.TclError:
 LINK = core.LinkInfo(path="C:/links/a", kind=core.SYMLINK, target="C:/missing", is_dir=False, broken=True)
 
 
-@pytest.fixture
-def app(monkeypatch, tmp_path):
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    monkeypatch.setattr(theme, "windows_uses_dark", lambda: False)
-    app = gui.App()
-    yield app
-    app.destroy()
-
-
 def popdown_list_colour(box):
     popdown = box.tk.call("ttk::combobox::PopdownWindow", box)
     return str(box.tk.call(f"{popdown}.f.l", "cget", "-background"))

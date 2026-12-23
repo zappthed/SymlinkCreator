@@ -246,6 +246,8 @@ class ThemeManager:
             _set_title_bar(widget, dark)
         elif isinstance(widget, tk.Text):
             self._recolour(widget, str(widget), _TEXT_OPTIONS)
+        elif isinstance(widget, tk.Listbox):
+            self._recolour(widget, str(widget), _LIST_OPTIONS)
         elif isinstance(widget, ttk.Treeview):
             widget.tag_configure("broken", foreground=BROKEN[self.current])
         elif isinstance(widget, ttk.Combobox):

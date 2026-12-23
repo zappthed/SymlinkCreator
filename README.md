@@ -8,9 +8,11 @@ Written in Python (Tkinter, no third-party runtime dependencies) and packaged as
 
 - **Three link types** — Symbolic Link (file or folder), Hard Link, and Junction.
 - **Environment variables in paths** — `%LOCALAPPDATA%`, `%APPDATA%`, `$HOME`, `${USERPROFILE}`, `$env:TEMP` and `~` all work in both the link and target fields. A live preview shows what each path resolves to.
+- **Path suggestions** — matching files and folders appear under every path box as you type. Up and Down choose, Tab or Enter accepts, Esc closes. They are read from the disk each time; nothing you type is stored.
 - **Creates the link's folder, never the target** — missing parent folders of the new link are created automatically. If the target does not exist, the tool refuses (or, for symlinks, asks before creating a dangling link) instead of inventing it.
 - **Runs as administrator when needed** — if Windows answers *access denied* or *privilege not held*, the operation is re-run through a UAC prompt. The main window stays unprivileged.
 - **Manage panel** — scan a directory (optionally including subdirectories) and see every symlink and junction with its target and whether it is broken. Edit a link's target, delete links, or jump to them in Explorer. Hard links can optionally be listed too.
+- **Sortable list** — click a column heading in the Manage panel to sort by it, and again to reverse. Case is ignored and numbers sort naturally (`file2` before `file10`).
 - **Light and dark theme** — choose System, Light or Dark at the top right. System follows the Windows app setting, changes apply immediately, and the choice is remembered.
 - **Replaceable icon** — see [Custom icon](#custom-icon).
 
@@ -68,13 +70,14 @@ Run the tests with `python -m pytest tests`. Tests that create symlinks are skip
 ## Project layout
 
 ```
-src/core.py      link logic, scanning, path expansion, elevation (no GUI)
-src/gui.py       Tkinter interface
-src/theme.py     light/dark theme and the saved choice
-src/main.py      entry point (GUI, or the elevated helper via --job)
-assets/icon.ico  default icon
-tests/           pytest suite
-build.bat        PyInstaller build script
+src/core.py        link logic, scanning, path expansion, elevation (no GUI)
+src/gui.py         Tkinter interface
+src/path_entry.py  path box with suggestions
+src/theme.py       light/dark theme and the saved choice
+src/main.py        entry point (GUI, or the elevated helper via --job)
+assets/icon.ico    default icon
+tests/             pytest suite
+build.bat          PyInstaller build script
 ```
 
 ## How elevation works

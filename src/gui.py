@@ -1,6 +1,7 @@
 """Tkinter GUI for Symlink Creator."""
 from __future__ import annotations
 
+import bisect
 import os
 import queue
 import subprocess
@@ -12,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 import core
 import theme
 from core import HARDLINK, JUNCTION, KIND_LABELS, SYMLINK, LinkError
+from path_entry import PathEntry
 
 HINTS = {
     SYMLINK: "Points to a file or folder. Windows needs Administrator rights (or Developer Mode) "
@@ -46,13 +48,13 @@ class CreateTab(ttk.Frame):
         self.hint.grid(row=1, column=1, columnspan=2, sticky="w", pady=(0, 12))
 
         ttk.Label(self, text="Link (new)").grid(row=2, column=0, sticky="w", padx=(0, 10))
-        ttk.Entry(self, textvariable=self.link_var).grid(row=2, column=1, sticky="ew")
+        PathEntry(self, textvariable=self.link_var).grid(row=2, column=1, sticky="ew")
         ttk.Button(self, text="Browse…", command=self._browse_link).grid(row=2, column=2, padx=(6, 0))
         self.link_preview = ttk.Label(self, style="Hint.TLabel")
         self.link_preview.grid(row=3, column=1, columnspan=2, sticky="w", pady=(2, 10))
 
         ttk.Label(self, text="Target (existing)").grid(row=4, column=0, sticky="w", padx=(0, 10))
-        ttk.Entry(self, textvariable=self.target_var).grid(row=4, column=1, sticky="ew")
+        PathEntry(self, textvariable=self.target_var).grid(row=4, column=1, sticky="ew")
         tbtn = ttk.Frame(self)
         tbtn.grid(row=4, column=2, padx=(6, 0))
         ttk.Button(tbtn, text="File…", command=self._browse_target_file).pack(side="left")
@@ -179,7 +181,7 @@ class EditDialog(tk.Toplevel):
         for kind in (SYMLINK, JUNCTION):
             ttk.Radiobutton(box, text=KIND_LABELS[kind], value=kind, variable=self.kind).pack(side="left", padx=(0, 14))
         ttk.Label(self, text="New target").grid(row=2, column=0, sticky="w", **pad)
-        entry = ttk.Entry(self, textvariable=self.target, width=70)
+        entry = PathEntry(self, textvariable=self.target, width=70)
         entry.grid(row=2, column=1, sticky="ew", **pad)
         btns = ttk.Frame(self)
         btns.grid(row=2, column=2, **pad)
@@ -221,6 +223,9 @@ class ManageTab(ttk.Frame):
         self.status = tk.StringVar(value="Choose a folder and press Scan.")
         self.infos: dict[str, core.LinkInfo] = {}
         self._counter = 0
+        self._sort_column: str | None = None  # None: rows stay in scan order
+        self._reverse = False
+        self._order: list[tuple] = []  # ascending (key, arrival number, iid)
         self._queue: queue.Queue | None = None
         self._stop: threading.Event | None = None
         self.columnconfigure(0, weight=1)
@@ -230,7 +235,7 @@ class ManageTab(ttk.Frame):
         top.grid(row=0, column=0, sticky="ew")
         top.columnconfigure(1, weight=1)
         ttk.Label(top, text="Directory").grid(row=0, column=0, padx=(0, 10))
-        ttk.Entry(top, textvariable=self.dir_var).grid(row=0, column=1, sticky="ew")
+        PathEntry(top, textvariable=self.dir_var, folders_only=True).grid(row=0, column=1, sticky="ew")
         ttk.Button(top, text="Browse…", command=self._browse).grid(row=0, column=2, padx=6)
         self.scan_btn = ttk.Button(top, text="Scan", command=self._toggle_scan)
         self.scan_btn.grid(row=0, column=3)
@@ -246,7 +251,7 @@ class ManageTab(ttk.Frame):
         frame.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(frame, columns=[c[0] for c in self.COLUMNS], show="headings", selectmode="extended")
         for key, title, width, stretch in self.COLUMNS:
-            self.tree.heading(key, text=title)
+            self.tree.heading(key, text=title, command=lambda c=key: self.sort_by(c))
             self.tree.column(key, width=width, stretch=stretch, anchor="w")
         ys = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=self.tree.xview)
@@ -254,7 +259,7 @@ class ManageTab(ttk.Frame):
         self.tree.grid(row=0, column=0, sticky="nsew")
         ys.grid(row=0, column=1, sticky="ns")
         xs.grid(row=1, column=0, sticky="ew")
-        self.tree.bind("<Double-1>", lambda _e: self.edit())
+        self.tree.bind("<Double-1>", self._double_click)
         self.tree.bind("<Delete>", lambda _e: self.delete())
 
         bar = ttk.Frame(self)
@@ -278,8 +283,7 @@ class ManageTab(ttk.Frame):
         if not root or not os.path.isdir(root):
             messagebox.showwarning(core.APP_NAME, f"That directory does not exist:\n{root or self.dir_var.get()}")
             return
-        self.tree.delete(*self.tree.get_children())
-        self.infos.clear()
+        self._clear_rows()
         self._queue, self._stop = queue.Queue(), threading.Event()
         self.scan_btn.configure(text="Stop")
         self.status.set("Scanning…")
@@ -298,6 +302,7 @@ class ManageTab(ttk.Frame):
         if self._queue is None:
             return
         finished = False
+        batch = []
         for _ in range(300):
             try:
                 item = self._queue.get_nowait()
@@ -306,7 +311,8 @@ class ManageTab(ttk.Frame):
             if item is None:
                 finished = True
                 break
-            self._add_row(item)
+            batch.append(item)
+        self._add_rows(batch)
         if finished:
             stopped = self._stop.is_set() if self._stop else False
             self._queue = self._stop = None
@@ -323,21 +329,76 @@ class ManageTab(ttk.Frame):
         return (KIND_LABELS[info.kind], info.path, info.target, state)
 
     def _add_row(self, info: core.LinkInfo):
-        self._counter += 1
-        iid = f"r{self._counter}"
-        self.infos[iid] = info
-        self.tree.insert("", "end", iid=iid, values=self._row_values(info), tags=("broken",) if info.broken else ())
+        self._add_rows([info])
+
+    def _add_rows(self, infos: list[core.LinkInfo]):
+        # Tk walks the rows to reach an index, so inserting each one at its sorted
+        # place gets slow. Insert at the top, which is free, then order once.
+        for info in infos:
+            self._counter += 1
+            iid = f"r{self._counter}"
+            self.infos[iid] = info
+            index = "end" if self._sort_column is None else 0
+            self.tree.insert("", index, iid=iid, values=self._row_values(info),
+                             tags=("broken",) if info.broken else ())
+            if self._sort_column is not None:
+                bisect.insort(self._order, self._sort_entry(iid))
+        if infos and self._sort_column is not None:
+            self._show_order()
+
+    def _remove_row(self, iid: str):
+        self._unplace(iid)
+        self.tree.delete(iid)
+        del self.infos[iid]
+
+    def _clear_rows(self):
+        self.tree.delete(*self.tree.get_children())
+        self.infos.clear()
+        self._order.clear()
 
     def _refresh_row(self, iid: str):
         info = core.describe_link(self.infos[iid].path)
         if info is None:
-            self.tree.delete(iid)
-            del self.infos[iid]
-        else:
-            self.infos[iid] = info
-            self.tree.item(iid, values=self._row_values(info), tags=("broken",) if info.broken else ())
+            self._remove_row(iid)
+            return
+        self._unplace(iid)  # while infos still holds the values it was sorted by
+        self.infos[iid] = info
+        self.tree.item(iid, values=self._row_values(info), tags=("broken",) if info.broken else ())
+        if self._sort_column is not None:
+            bisect.insort(self._order, self._sort_entry(iid))
+            self._show_order()
+            self.tree.see(iid)
+
+    # -- sorting --------------------------------------------------------- #
+    def sort_by(self, column: str):
+        """Sort the table by ``column``; the same column again reverses it."""
+        self._reverse = column == self._sort_column and not self._reverse
+        self._sort_column = column
+        for key, title, _width, _stretch in self.COLUMNS:
+            arrow = (" ▼" if self._reverse else " ▲") if key == column else ""
+            self.tree.heading(key, text=title + arrow)
+        self._order = sorted(self._sort_entry(iid) for iid in self.infos)
+        self._show_order()
+
+    def _show_order(self):
+        rows = [entry[-1] for entry in self._order]
+        self.tree.set_children("", *(rows[::-1] if self._reverse else rows))
+
+    def _sort_entry(self, iid: str) -> tuple:
+        index = [c[0] for c in self.COLUMNS].index(self._sort_column)
+        text = self._row_values(self.infos[iid])[index]
+        return core.natural_key(text), int(iid[1:]), iid
+
+    def _unplace(self, iid: str):
+        if self._sort_column is not None:
+            del self._order[bisect.bisect_left(self._order, self._sort_entry(iid))]
 
     # -- actions --------------------------------------------------------- #
+    def _double_click(self, event):
+        # Not on a heading: two quick clicks there just sort twice.
+        if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
+            self.edit()
+
     def _selected(self) -> list[str]:
         return list(self.tree.selection())
 
@@ -380,8 +441,7 @@ class ManageTab(ttk.Frame):
         for iid in sel:
             try:
                 core.run_job({"op": "delete", "path": self.infos[iid].path})
-                self.tree.delete(iid)
-                del self.infos[iid]
+                self._remove_row(iid)
             except (LinkError, OSError) as exc:
                 failures.append(f"{self.infos[iid].path}: {_fmt_error(exc)}")
         self.status.set(f"{len(self.infos)} link(s) listed")
