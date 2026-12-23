@@ -1,57 +1,91 @@
 # Symlink Creator
 
-A small Windows GUI for creating **symbolic links** (file or folder) without typing `mklink`.
+> A small Windows GUI for creating and managing **symbolic links, hard links and junctions** — with environment-variable paths, automatic admin elevation, and a built-in panel to browse and edit the links that already exist.
+
+Written in Python (Tkinter, no third-party runtime dependencies) and packaged as a single `SymlinkCreator.exe`.
 
 ## Features
 
-- **Environment variables** in either path, e.g. `%LOCALAPPDATA%\MyApp\Saves` (a live preview shows the resolved paths).
-- **Creates the link's folder** if it doesn't exist yet. The **target is never created**.
-- **Runs as administrator only when needed**: if Windows denies access, the app shows the UAC prompt and retries the job in an elevated helper.
-- **Changeable icon** (window icon at runtime, file icon at build time; see below).
-- Auto-detects file vs. folder targets; for a target that doesn't exist yet, pick *File* or *Folder* manually.
-- Never overwrites: if something already exists at the link path, it stops with a message.
+- **Three link types** — Symbolic Link (file or folder), Hard Link, and Junction.
+- **Environment variables in paths** — `%LOCALAPPDATA%`, `%APPDATA%`, `$HOME`, `${USERPROFILE}`, `$env:TEMP` and `~` all work in both the link and target fields. A live preview shows what each path resolves to.
+- **Creates the link's folder, never the target** — missing parent folders of the new link are created automatically. If the target does not exist, the tool refuses (or, for symlinks, asks before creating a dangling link) instead of inventing it.
+- **Runs as administrator when needed** — if Windows answers *access denied* or *privilege not held*, the operation is re-run through a UAC prompt. The main window stays unprivileged.
+- **Manage panel** — scan a directory (optionally including subdirectories) and see every symlink and junction with its target and whether it is broken. Edit a link's target, delete links, or jump to them in Explorer. Hard links can optionally be listed too.
+- **Replaceable icon** — see [Custom icon](#custom-icon).
+
+## Link types at a glance
+
+| Type | Points to | Needs admin? | Notes |
+|---|---|---|---|
+| Symbolic Link | file or folder | Usually (unless Developer Mode is on) | Relative or absolute, can cross drives |
+| Hard Link | file only | No | Must be on the same drive as the target |
+| Junction | folder only | No | Absolute path, local drives |
 
 ## Usage
 
-1. Enter the **Link path**: where the link should appear, including its name.
-2. Enter the **Target path**: what it points to (or use *File…* / *Folder…*).
-3. Click **Create link**.
+1. Download `SymlinkCreator.exe` (and optionally `icon.ico`) from the [Releases](../../releases) page, or [build it yourself](#building-from-source).
+2. **Create link** tab: choose a type, enter the new link path and the existing target, press **Create link**.
+3. **Manage links** tab: enter a directory, press **Scan**. Double-click a row to change its target, or select rows and press **Delete link**.
 
-Example: link `%USERPROFILE%\Games\Saves` pointing to `D:\Backups\GameSaves`.
+Examples:
 
-Paths must be absolute or start with a variable. A variable that isn't defined is reported as an error.
+```
+Link:   %LOCALAPPDATA%\MyGame\Saves
+Target: D:\Backups\MyGame\Saves          (type: Junction)
 
-## Building the executable
+Link:   $HOME\Documents\notes.txt
+Target: E:\Sync\notes.txt                (type: Symbolic Link)
+```
 
-Requires Windows with Python 3.9+ (including tkinter, which is part of the standard installer).
+Deleting a link from the panel removes only the link. The target is never touched, and the tool refuses to delete anything that is not a link.
+
+## Custom icon
+
+There are two icons, and both are replaceable:
+
+- **Window and taskbar icon** — put your own `icon.ico` in the same folder as `SymlinkCreator.exe`. It is picked up on the next start, no rebuild needed.
+- **Icon of the `.exe` file in Explorer** — this is baked in at build time. Replace `assets/icon.ico` and rebuild.
+
+Use a multi-size `.ico` (16, 32, 48, 256 px) for best results.
+
+## Building from source
+
+Requires Windows and Python 3.9+.
 
 ```bat
+git clone <your-repo-url>
+cd symlink-creator
 build.bat
 ```
 
-The result is `dist\SymlinkCreator.exe` (single file, no console window). To run without building: `py symlink_creator.py`.
+The result is `dist\SymlinkCreator.exe` plus `dist\icon.ico`. To run without building: `python src\main.py`.
 
-## Changing the icon
+A GitHub Actions workflow (`.github/workflows/build.yml`) builds the exe on every push and attaches it to releases when you push a `v*` tag.
 
-- **Executable file icon (Explorer, taskbar pin):** replace `icon.ico` with your own `.ico` and run `build.bat` again.
-- **Window icon without rebuilding:** use **Change icon…** in the app (`.ico`, `.png`, `.gif`). The choice is saved in `%APPDATA%\SymlinkCreator\settings.json`. **Reset icon** restores the default. You can also drop an `icon.ico` next to the exe.
+Run the tests with `python -m pytest tests`. Tests that create symlinks are skipped automatically when the OS does not allow it.
 
-## Administrator rights: how it works
+## Project layout
 
-The app first tries to create the link as the current user. If Windows answers *access denied* / *privilege not held* (error 5 / 1314), it starts a hidden copy of itself with the `runas` verb, waits for it, and reports the result. Environment variables are expanded **before** elevating, so the path stays the same even if a different admin account approves the prompt.
+```
+src/core.py      link logic, scanning, path expansion, elevation (no GUI)
+src/gui.py       Tkinter interface
+src/main.py      entry point (GUI, or the elevated helper via --job)
+assets/icon.ico  default icon
+tests/           pytest suite for core.py
+build.bat        PyInstaller build script
+```
 
-Notes:
-- Creating symlinks normally requires administrator rights, unless Windows **Developer Mode** is on (then no prompt appears).
-- These are true symbolic links, not junctions or hard links.
-- Elevation can't be skipped by security policy; if UAC is declined, nothing is created.
+## How elevation works
 
-## Files
+When an operation fails with *access denied*, the app starts itself again with the `runas` verb and a single base64-encoded job (create / delete / retarget) on the command line. That helper performs just that one operation and exits; the result is reported back to the main window. Editing a link creates the replacement under a temporary name first, so a failed edit never loses the original link.
 
-| File | Purpose |
-|---|---|
-| `symlink_creator.py` | Complete source (GUI + elevation) |
-| `icon.ico` | Default icon, replaceable |
-| `version_info.txt` | Exe metadata (description, version) |
-| `make_icon.py` | Regenerates the default `icon.ico` (needs Pillow) |
-| `requirements.txt` | Build dependencies (`pyinstaller`, `pillow`) |
-| `build.bat` | Builds `dist\SymlinkCreator.exe` with PyInstaller |
+## Limitations
+
+- Windows only (the core logic is cross-platform, but junctions and elevation are Windows features).
+- Hard links cannot be retargeted: delete the name and create a new link.
+- A hard link has no "target", so the panel shows how many names share the file; each name is listed.
+- Junction targets must exist and be folders.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
