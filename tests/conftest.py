@@ -1,3 +1,4 @@
+import gc
 import tkinter as tk
 
 import pytest
@@ -20,3 +21,5 @@ def app(monkeypatch, tmp_path):
     for timer in app.tk.splitlist(app.tk.call("after", "info")):
         app.tk.call("after", "cancel", timer)  # after_cancel would break the owning widget's destroy
     app.destroy()
+    del app
+    gc.collect()  # collect Tk Variables on the main thread, never in a background lookup thread

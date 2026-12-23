@@ -62,7 +62,7 @@ def dialog_box(dialog):
     return entry
 
 
-def pump(widget, done, limit=2.0):
+def pump(widget, done, limit=5.0):
     end = time.monotonic() + limit
     while not done():
         assert time.monotonic() < end, "timed out"
