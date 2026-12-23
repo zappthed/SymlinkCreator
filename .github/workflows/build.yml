@@ -1,0 +1,40 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest -q tests
+      - name: Build exe
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed `
+            --name SymlinkCreator --icon assets/icon.ico --paths src `
+            --add-data "assets/icon.ico;assets" src/main.py
+          Copy-Item assets/icon.ico dist/icon.ico
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SymlinkCreator-windows
+          path: |
+            dist/SymlinkCreator.exe
+            dist/icon.ico
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/SymlinkCreator.exe
+            dist/icon.ico
