@@ -20,6 +20,7 @@ _PERSONALIZE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personaliz
 _POLL_MS = 2000
 _DARK_THEME = "symlink-dark"
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
 
 # Dark palette
 BACKGROUND = "#252526"
@@ -198,14 +199,18 @@ def _set_title_bar(window: tk.Misc, dark: bool) -> None:
         import ctypes
         from ctypes import wintypes
 
-        get_parent = ctypes.windll.user32.GetParent
-        get_parent.argtypes, get_parent.restype = [wintypes.HWND], wintypes.HWND
-        set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
-        set_attribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        user32 = ctypes.WinDLL("user32")
+        user32.GetParent.argtypes, user32.GetParent.restype = [wintypes.HWND], wintypes.HWND
+        dwmapi = ctypes.WinDLL("dwmapi")
+        dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
         window.update_idletasks()  # the title bar only exists once the window is mapped
+        hwnd = user32.GetParent(window.winfo_id())
         value = ctypes.c_int(dark)
-        set_attribute(get_parent(window.winfo_id()), _DWMWA_USE_IMMERSIVE_DARK_MODE,
-                      ctypes.byref(value), ctypes.sizeof(value))
+        if dwmapi.DwmSetWindowAttribute(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                        ctypes.byref(value), ctypes.sizeof(value)) != 0:
+            dwmapi.DwmSetWindowAttribute(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE_OLD,
+                                         ctypes.byref(value), ctypes.sizeof(value))
     except (ImportError, AttributeError, OSError):
         pass
 
@@ -224,6 +229,7 @@ class ThemeManager:
         self._style.theme_create(_DARK_THEME, parent="clam", settings=_dark_settings(row_height))
         self._style.theme_settings(
             self._light_theme, {"Hint.TLabel": {"configure": {"foreground": HINT[LIGHT]}}})
+        self.root.bind("<Destroy>", self._on_destroy, add="+")
         self._schedule_poll()
 
     def set_mode(self, mode: str) -> None:
@@ -243,7 +249,8 @@ class ThemeManager:
         dark = self.current == DARK
         if isinstance(widget, (tk.Tk, tk.Toplevel)):
             self._recolour(widget, str(widget), {"background": BACKGROUND})
-            _set_title_bar(widget, dark)
+            if not widget.overrideredirect():
+                _set_title_bar(widget, dark)
         elif isinstance(widget, tk.Text):
             self._recolour(widget, str(widget), _TEXT_OPTIONS)
         elif isinstance(widget, tk.Listbox):
@@ -264,8 +271,18 @@ class ThemeManager:
                 colour = widget.tk.splitlist(widget.tk.call(path, "configure", f"-{option}"))[3]
             widget.tk.call(path, "configure", f"-{option}", colour)
 
+    def _on_destroy(self, event: tk.Event) -> None:
+        if event.widget is self.root and self._timer is not None:
+            try:
+                self.root.after_cancel(self._timer)
+            except tk.TclError:
+                pass
+            self._timer = None
+
     def _poll(self) -> None:
         """Follow Windows while the mode is System."""
+        if not self.root.winfo_exists():
+            return
         self._schedule_poll()
         if resolve(self.mode) != self.current:
             self.apply()

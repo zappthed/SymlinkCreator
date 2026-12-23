@@ -1,10 +1,8 @@
 import os
-import sys
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-import core  # noqa: E402
+import core
 
 
 @pytest.fixture
@@ -215,3 +213,172 @@ def test_find_icon_uses_only_the_users_own_file(monkeypatch, tmp_path):
     assert core.find_icon() is None
     (tmp_path / "icon.ico").write_bytes(b"x")
     assert core.find_icon() == str(tmp_path / "icon.ico")
+
+
+def test_expand_path_does_not_double_expand(monkeypatch, tmp_path):
+    weird = os.path.join(str(tmp_path), "$OTHER")
+    monkeypatch.setenv("MY_DIR", weird)
+    monkeypatch.setenv("OTHER", "SHOULD_NOT_EXPAND")
+    assert core.expand_path("%MY_DIR%/sub") == os.path.abspath(os.path.join(weird, "sub"))
+
+
+def test_expand_path_relative_option(monkeypatch, tmp_path):
+    monkeypatch.setenv("MY_DIR", str(tmp_path))
+    assert core.expand_path("../other/file.txt", relative=True) == os.path.normpath("../other/file.txt")
+    assert core.expand_path("'%MY_DIR%/a'", relative=True) == os.path.abspath(os.path.join(str(tmp_path), "a"))
+    assert core.expand_path("../other/file.txt", relative=False) == os.path.abspath("../other/file.txt")
+
+
+def test_create_and_retarget_relative_symlink(sandbox):
+    a, b = sandbox / "a.txt", sandbox / "b.txt"
+    a.write_text("A")
+    b.write_text("B")
+    link = sandbox / "sub" / "rel.txt"
+    rel_a = os.path.join("..", "a.txt")
+    rel_b = os.path.join("..", "b.txt")
+
+    core.create_link(core.SYMLINK, str(link), rel_a)
+    info = core.describe_link(str(link))
+    assert info is not None and info.kind == core.SYMLINK and not info.broken
+    assert info.target == rel_a and link.read_text() == "A"
+
+    core.retarget(str(link), core.SYMLINK, rel_b)
+    info2 = core.describe_link(str(link))
+    assert info2 is not None and not info2.broken
+    assert info2.target == rel_b and link.read_text() == "B"
+
+
+def test_create_link_validation(tmp_path):
+    folder = tmp_path / "dir"
+    folder.mkdir()
+    file_ = tmp_path / "file.txt"
+    file_.write_text("x")
+
+    with pytest.raises(core.LinkError):
+        core.create_link(core.SYMLINK, "", str(file_))
+    with pytest.raises(core.LinkError):
+        core.create_link(core.HARDLINK, str(tmp_path / "hl"), str(folder))
+    with pytest.raises(core.LinkError):
+        core.create_link(core.JUNCTION, str(tmp_path / "jn"), str(file_))
+
+
+def test_retarget_validation_and_rollback(sandbox, monkeypatch):
+    a, b = sandbox / "a.txt", sandbox / "b.txt"
+    a.write_text("A")
+    b.write_text("B")
+    link = sandbox / "l.txt"
+    core.create_link(core.SYMLINK, str(link), str(a))
+
+    with pytest.raises(core.LinkError):
+        core.retarget(str(link), core.SYMLINK, "   ")
+    with pytest.raises(core.LinkError):
+        core.retarget(str(link), core.HARDLINK, str(b))
+    with pytest.raises(core.LinkError):
+        core.retarget(str(link), core.JUNCTION, str(sandbox / "missing_dir"))
+    with pytest.raises(core.LinkError):
+        core.retarget(str(a), core.SYMLINK, str(b))
+
+    # Rollback: if deleting the original link fails, the temp link is cleaned up.
+    real_delete = core.delete_link
+
+    def fail_on_original(path):
+        if os.path.normpath(path) == os.path.normpath(str(link)):
+            raise PermissionError("locked")
+        return real_delete(path)
+
+    monkeypatch.setattr(core, "delete_link", fail_on_original)
+    with pytest.raises(PermissionError):
+        core.retarget(str(link), core.SYMLINK, str(b))
+    assert link.read_text() == "A"
+    assert [p.name for p in sandbox.iterdir() if ".new-" in p.name] == []
+
+
+def test_strip_extended_prefix():
+    assert core.strip_extended_prefix(r"\\?\C:\foo\bar") == r"C:\foo\bar"
+    assert core.strip_extended_prefix(r"\\?\UNC\server\share\x") == r"\\server\share\x"
+    assert core.strip_extended_prefix(r"\??\D:\data") == r"D:\data"
+    assert core.strip_extended_prefix(r"C:\plain") == r"C:\plain"
+
+
+def test_describe_link_ignores_volume_mount_points(monkeypatch):
+    class FakeStat:
+        st_reparse_tag = core.IO_REPARSE_TAG_MOUNT_POINT
+        st_mode = 0o040755
+        st_nlink = 1
+        st_file_attributes = core.FILE_ATTRIBUTE_DIRECTORY
+
+    monkeypatch.setattr(core.os, "lstat", lambda _p: FakeStat())
+    monkeypatch.setattr(core.os, "readlink", lambda _p: r"\??\Volume{11111111-2222-3333-4444-555555555555}\\")
+    assert core.describe_link(r"C:\mounted") is None
+
+
+def test_build_junction_buffer():
+    import struct
+
+    target = r"C:\A&B\folder with spaces"
+    buf = core._build_junction_buffer(target)
+    tag, data_len, reserved, sub_off, sub_len, print_off, print_len = struct.unpack("<LHHHHHH", buf[:16])
+    assert tag == core.IO_REPARSE_TAG_MOUNT_POINT
+    assert reserved == 0
+    assert data_len == len(buf) - 8
+    path_buf = buf[16:]
+    assert path_buf[sub_off:sub_off + sub_len].decode("utf-16-le") == "\\??\\" + target
+    assert path_buf[print_off:print_off + print_len].decode("utf-16-le") == target
+
+
+def test_needs_elevation():
+    if not core.IS_WINDOWS:
+        assert not core.needs_elevation(PermissionError("denied"))
+        return
+    assert core.needs_elevation(PermissionError("denied"))
+    err_priv = OSError("priv")
+    err_priv.winerror = core.ERROR_PRIVILEGE_NOT_HELD
+    assert core.needs_elevation(err_priv)
+    err_other = OSError("other")
+    err_other.winerror = 2
+    assert not core.needs_elevation(err_other)
+
+
+def test_job_main_success_and_errors(sandbox, tmp_path):
+    import base64
+    import json
+
+    a = sandbox / "a.txt"
+    a.write_text("ok")
+    link = sandbox / "via_job.txt"
+    result_file = tmp_path / "res.txt"
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"op": "create", "kind": core.SYMLINK, "link": str(link), "target": str(a)}).encode()
+    ).decode("ascii")
+    assert core.job_main(["--job", payload, "--result", str(result_file)]) == 0
+    assert link.is_symlink() and result_file.read_text() == ""
+
+    # delete_many removes links cleanly
+    del_payload = base64.urlsafe_b64encode(
+        json.dumps({"op": "delete_many", "paths": [str(link)]}).encode()
+    ).decode("ascii")
+    assert core.job_main(["--job", del_payload, "--result", str(result_file)]) == 0
+    assert not link.exists()
+
+    # malformed CLI args return non-zero without raising uncaught exceptions
+    assert core.job_main(["--job"]) == 1
+    assert core.job_main(["--result"]) == 1
+    assert core.job_main(["--job", "not-valid-b64", "--result", str(result_file)]) == 1
+    assert result_file.read_text().strip() != ""
+
+
+@pytest.mark.skipif(not core.IS_WINDOWS, reason="junctions are Windows only")
+def test_junction_with_special_chars(tmp_path):
+    target = tmp_path / "A&B"
+    target.mkdir()
+    (target / "inside.txt").write_text("hello")
+    link = tmp_path / "J&Link"
+    try:
+        core.create_link(core.JUNCTION, str(link), str(target))
+    except PermissionError:
+        pytest.skip("junction creation not permitted in this environment")
+    info = core.describe_link(str(link))
+    assert info is not None and info.kind == core.JUNCTION and not info.broken
+    assert (link / "inside.txt").read_text() == "hello"
+    core.delete_link(str(link))
+    assert not link.exists() and (target / "inside.txt").exists()

@@ -1,13 +1,10 @@
-import os
-import sys
 import tkinter as tk
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-import core  # noqa: E402
-import gui  # noqa: E402
-import theme  # noqa: E402
+import core
+import gui
+import theme
 
 try:
     tk.Tk().destroy()

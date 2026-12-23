@@ -57,7 +57,7 @@ Requires Windows and Python 3.9+.
 
 ```bat
 git clone <your-repo-url>
-cd symlink-creator
+cd SymlinkCreator
 build.bat
 ```
 

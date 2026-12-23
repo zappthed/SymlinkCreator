@@ -8,6 +8,7 @@ python -m pip install --upgrade pyinstaller || goto :err
 echo Building SymlinkCreator.exe...
 python -m PyInstaller --noconfirm --clean --onefile --windowed ^
   --name SymlinkCreator ^
+  --specpath build ^
   --paths src ^
   src\main.py || goto :err
 

@@ -1,12 +1,10 @@
 import contextlib
-import os
 import sys
 import types
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-import theme  # noqa: E402
+import theme
 
 
 @pytest.fixture

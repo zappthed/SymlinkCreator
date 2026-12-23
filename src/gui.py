@@ -54,11 +54,14 @@ class CreateTab(ttk.Frame):
         self.link_preview.grid(row=3, column=1, columnspan=2, sticky="w", pady=(2, 10))
 
         ttk.Label(self, text="Target (existing)").grid(row=4, column=0, sticky="w", padx=(0, 10))
-        PathEntry(self, textvariable=self.target_var).grid(row=4, column=1, sticky="ew")
+        self.target_entry = PathEntry(self, textvariable=self.target_var)
+        self.target_entry.grid(row=4, column=1, sticky="ew")
         tbtn = ttk.Frame(self)
         tbtn.grid(row=4, column=2, padx=(6, 0))
-        ttk.Button(tbtn, text="File…", command=self._browse_target_file).pack(side="left")
-        ttk.Button(tbtn, text="Folder…", command=self._browse_target_dir).pack(side="left", padx=(4, 0))
+        self.target_file_btn = ttk.Button(tbtn, text="File…", command=self._browse_target_file)
+        self.target_file_btn.pack(side="left")
+        self.target_dir_btn = ttk.Button(tbtn, text="Folder…", command=self._browse_target_dir)
+        self.target_dir_btn.pack(side="left", padx=(4, 0))
         self.target_preview = ttk.Label(self, style="Hint.TLabel")
         self.target_preview.grid(row=5, column=1, columnspan=2, sticky="w", pady=(2, 10))
 
@@ -86,13 +89,35 @@ class CreateTab(ttk.Frame):
 
     # -- helpers --------------------------------------------------------- #
     def _update_hint(self):
-        self.hint.configure(text=HINTS[self.kind.get()])
+        kind = self.kind.get()
+        self.hint.configure(text=HINTS[kind])
+        self.target_file_btn.configure(state="disabled" if kind == JUNCTION else "normal")
+        self.target_dir_btn.configure(state="disabled" if kind == HARDLINK else "normal")
+        self.target_entry.folders_only = kind == JUNCTION
+        self._preview()
 
     def _preview(self):
-        for var, label in ((self.link_var, self.link_preview), (self.target_var, self.target_preview)):
-            expanded = core.expand_path(var.get())
-            raw = var.get().strip().strip('"')
-            label.configure(text=f"→ {expanded}" if expanded and expanded != os.path.abspath(raw) else "")
+        link_raw = self.link_var.get().strip().strip('"').strip("'").strip()
+        link_exp = core.expand_path(link_raw)
+        self.link_preview.configure(
+            text=f"→ {link_exp}" if link_exp and link_exp != os.path.normpath(link_raw) else ""
+        )
+
+        target_raw = self.target_var.get().strip().strip('"').strip("'").strip()
+        is_sym = self.kind.get() == SYMLINK
+        target_exp = core.expand_path(target_raw, relative=is_sym)
+        if not target_exp:
+            target_text = ""
+        elif is_sym and not os.path.isabs(target_exp) and not os.path.splitdrive(target_exp)[0]:
+            if link_exp:
+                target_text = f"→ {core.resolve_target(link_exp, target_exp)} (relative)"
+            else:
+                target_text = f"→ {target_exp} (relative to link folder)"
+        elif target_exp != os.path.normpath(target_raw):
+            target_text = f"→ {target_exp}"
+        else:
+            target_text = ""
+        self.target_preview.configure(text=target_text)
 
     def _write(self, message: str):
         self.log.configure(state="normal")
@@ -106,7 +131,7 @@ class CreateTab(ttk.Frame):
 
     def _browse_link(self):
         parent = core.expand_path(self.link_var.get())
-        initial = os.path.dirname(parent) if parent else ""
+        initial = parent if parent and os.path.isdir(parent) else (os.path.dirname(parent) if parent else "")
         path = filedialog.asksaveasfilename(
             title="Choose the location and name of the new link",
             initialdir=initial if os.path.isdir(initial) else None,
@@ -129,16 +154,17 @@ class CreateTab(ttk.Frame):
     def create(self):
         kind = self.kind.get()
         link = core.expand_path(self.link_var.get())
-        target = core.expand_path(self.target_var.get())
+        target = core.expand_path(self.target_var.get(), relative=(kind == SYMLINK))
         if not link or not target:
             messagebox.showwarning(core.APP_NAME, "Please fill in both the link and the target path.")
             return
 
         is_dir = None
-        if kind == SYMLINK and not os.path.exists(target):
+        resolved = core.resolve_target(link, target) if kind == SYMLINK else target
+        if kind == SYMLINK and not os.path.exists(resolved):
             answer = messagebox.askyesnocancel(
                 "Target not found",
-                f"The target does not exist:\n{target}\n\n"
+                f"The target does not exist:\n{resolved}\n\n"
                 "It will NOT be created. Create a dangling link anyway?\n\n"
                 "Yes = folder link     No = file link     Cancel = abort",
             )
@@ -179,13 +205,15 @@ class EditDialog(tk.Toplevel):
         box = ttk.Frame(self)
         box.grid(row=1, column=1, columnspan=2, sticky="w", **pad)
         for kind in (SYMLINK, JUNCTION):
-            ttk.Radiobutton(box, text=KIND_LABELS[kind], value=kind, variable=self.kind).pack(side="left", padx=(0, 14))
+            ttk.Radiobutton(box, text=KIND_LABELS[kind], value=kind, variable=self.kind,
+                            command=self._sync_kind).pack(side="left", padx=(0, 14))
         ttk.Label(self, text="New target").grid(row=2, column=0, sticky="w", **pad)
-        entry = PathEntry(self, textvariable=self.target, width=70)
-        entry.grid(row=2, column=1, sticky="ew", **pad)
+        self._entry = PathEntry(self, textvariable=self.target, width=70)
+        self._entry.grid(row=2, column=1, sticky="ew", **pad)
         btns = ttk.Frame(self)
         btns.grid(row=2, column=2, **pad)
-        ttk.Button(btns, text="File…", command=lambda: self._pick(False)).pack(side="left")
+        self._file_btn = ttk.Button(btns, text="File…", command=lambda: self._pick(False))
+        self._file_btn.pack(side="left")
         ttk.Button(btns, text="Folder…", command=lambda: self._pick(True)).pack(side="left", padx=(4, 0))
 
         bottom = ttk.Frame(self)
@@ -194,10 +222,16 @@ class EditDialog(tk.Toplevel):
         ttk.Button(bottom, text="Cancel", command=self.destroy).pack(side="left", padx=(8, 0))
         self.bind("<Return>", lambda _e: self._save())
         self.bind("<Escape>", lambda _e: self.destroy())
-        entry.focus_set()
+        self._sync_kind()
+        self._entry.focus_set()
         master.winfo_toplevel().theme.paint(self)
         self.grab_set()
         self.wait_window(self)
+
+    def _sync_kind(self):
+        is_junction = self.kind.get() == JUNCTION
+        self._file_btn.configure(state="disabled" if is_junction else "normal")
+        self._entry.folders_only = is_junction
 
     def _pick(self, folder: bool):
         path = filedialog.askdirectory(mustexist=True) if folder else filedialog.askopenfilename()
@@ -214,6 +248,7 @@ class EditDialog(tk.Toplevel):
 class ManageTab(ttk.Frame):
     COLUMNS = (("type", "Type", 110, False), ("link", "Link", 340, True),
                ("target", "Target", 340, True), ("state", "Status", 90, False))
+    COLUMN_INDEX = {c[0]: i for i, c in enumerate(COLUMNS)}
 
     def __init__(self, master):
         super().__init__(master, padding=14)
@@ -228,6 +263,8 @@ class ManageTab(ttk.Frame):
         self._order: list[tuple] = []  # ascending (key, arrival number, iid)
         self._queue: queue.Queue | None = None
         self._stop: threading.Event | None = None
+        self._poll_id: str | None = None
+        self.bind("<Destroy>", self._on_destroy)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
 
@@ -275,9 +312,22 @@ class ManageTab(ttk.Frame):
         if path:
             self.dir_var.set(os.path.normpath(path))
 
+    def _on_destroy(self, event):
+        if event.widget is not self:
+            return
+        if self._stop is not None:
+            self._stop.set()
+        if self._poll_id is not None:
+            try:
+                self.after_cancel(self._poll_id)
+            except tk.TclError:
+                pass
+            self._poll_id = None
+
     def _toggle_scan(self):
         if self._stop is not None:
             self._stop.set()
+            self.status.set("Stopping…")
             return
         root = core.expand_path(self.dir_var.get())
         if not root or not os.path.isdir(root):
@@ -296,9 +346,10 @@ class ManageTab(ttk.Frame):
             q.put(None)
 
         threading.Thread(target=worker, daemon=True).start()
-        self.after(80, self._poll)
+        self._poll_id = self.after(80, self._poll)
 
     def _poll(self):
+        self._poll_id = None
         if self._queue is None:
             return
         finished = False
@@ -320,7 +371,7 @@ class ManageTab(ttk.Frame):
             self.status.set(f"{len(self.infos)} link(s) found" + (" (stopped)" if stopped else ""))
         else:
             self.status.set(f"Scanning… {len(self.infos)} found")
-            self.after(80, self._poll)
+            self._poll_id = self.after(80, self._poll)
 
     def _row_values(self, info: core.LinkInfo):
         state = "OK" if not info.broken else "Broken"
@@ -385,13 +436,15 @@ class ManageTab(ttk.Frame):
         self.tree.set_children("", *(rows[::-1] if self._reverse else rows))
 
     def _sort_entry(self, iid: str) -> tuple:
-        index = [c[0] for c in self.COLUMNS].index(self._sort_column)
+        index = self.COLUMN_INDEX[self._sort_column]
         text = self._row_values(self.infos[iid])[index]
         return core.natural_key(text), int(iid[1:]), iid
 
     def _unplace(self, iid: str):
         if self._sort_column is not None:
-            del self._order[bisect.bisect_left(self._order, self._sort_entry(iid))]
+            pos = bisect.bisect_left(self._order, self._sort_entry(iid))
+            if pos < len(self._order) and self._order[pos][-1] == iid:
+                del self._order[pos]
 
     # -- actions --------------------------------------------------------- #
     def _double_click(self, event):
@@ -415,9 +468,10 @@ class ManageTab(ttk.Frame):
         if not dialog.result:
             return
         new_kind, raw_target = dialog.result
-        target = core.expand_path(raw_target)
+        target = core.expand_path(raw_target, relative=(new_kind == SYMLINK))
+        resolved = core.resolve_target(info.path, target) if new_kind == SYMLINK else target
         job = {"op": "retarget", "path": info.path, "new_kind": new_kind, "target": target,
-               "is_dir": None if os.path.exists(target) else info.is_dir}
+               "is_dir": None if os.path.exists(resolved) else info.is_dir}
         try:
             elevated = core.run_job(job)
         except (LinkError, OSError) as exc:
@@ -438,12 +492,38 @@ class ManageTab(ttk.Frame):
         if not messagebox.askyesno(core.APP_NAME, f"Delete {len(sel)} link(s)?\n\n{note}"):
             return
         failures = []
-        for iid in sel:
+        if len(sel) == 1:
+            iid = sel[0]
             try:
                 core.run_job({"op": "delete", "path": self.infos[iid].path})
                 self._remove_row(iid)
             except (LinkError, OSError) as exc:
                 failures.append(f"{self.infos[iid].path}: {_fmt_error(exc)}")
+        else:
+            need_admin: list[tuple[str, str]] = []
+            for iid in sel:
+                path = self.infos[iid].path
+                try:
+                    core.execute_job({"op": "delete", "path": path})
+                    self._remove_row(iid)
+                except LinkError as exc:
+                    failures.append(f"{path}: {_fmt_error(exc)}")
+                except OSError as exc:
+                    if core.needs_elevation(exc) and not core.is_admin():
+                        need_admin.append((iid, path))
+                    else:
+                        failures.append(f"{path}: {_fmt_error(exc)}")
+            if need_admin:
+                try:
+                    core.run_job({"op": "delete_many", "paths": [p for _, p in need_admin]})
+                except (LinkError, OSError) as exc:
+                    for iid, path in need_admin:
+                        if not os.path.lexists(path):
+                            self._remove_row(iid)
+                    failures.append(_fmt_error(exc))
+                else:
+                    for iid, _path in need_admin:
+                        self._remove_row(iid)
         self.status.set(f"{len(self.infos)} link(s) listed")
         if failures:
             messagebox.showerror(core.APP_NAME, "Some links could not be deleted:\n\n" + "\n".join(failures))
@@ -452,7 +532,7 @@ class ManageTab(ttk.Frame):
         sel = self._selected()
         if not sel or not core.IS_WINDOWS:
             return
-        subprocess.Popen(f'explorer /select,"{self.infos[sel[0]].path}"')
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(self.infos[sel[0]].path)])
 
 
 class App(tk.Tk):

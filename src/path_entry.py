@@ -92,6 +92,14 @@ class PathEntry(ttk.Entry):
             for sequence, handler in (("<Configure>", self._window_changed), ("<Button>", lambda _e: self.close()))
         ]
 
+    @property
+    def folders_only(self) -> bool:
+        return self._folders_only
+
+    @folders_only.setter
+    def folders_only(self, value: bool) -> None:
+        self._folders_only = bool(value)
+
     def close(self) -> None:
         """Hide the list and forget any lookup still to be shown."""
         self._cancel_pause()
@@ -201,7 +209,9 @@ class PathEntry(ttk.Entry):
         self.listbox.bind("<Button-1>", lambda event: self._accept(self.listbox.nearest(event.y)))
         # The second click of a double-click would land on the next folder's list.
         self.listbox.bind("<Double-1>", lambda _e: "break")
-        self.nametowidget(".").theme.paint(self.popup)
+        theme_mgr = getattr(self.nametowidget("."), "theme", None)
+        if theme_mgr is not None:
+            theme_mgr.paint(self.popup)
 
     def _accept(self, index: int):
         choice = self.suggestions[index]
@@ -266,7 +276,12 @@ class PathEntry(ttk.Entry):
                 self.after_cancel(timer)
         self._variable.trace_remove("write", self._trace)
         for sequence, name in self._window_bindings:
-            # Not unbind(sequence, name): older Pythons drop every binding of the sequence.
-            kept = [line for line in self._window.bind(sequence).split("\n") if name not in line]
-            self._window.bind(sequence, "\n".join(kept))
-            self._window.deletecommand(name)
+            try:
+                if not self._window.winfo_exists():
+                    break
+                # Not unbind(sequence, name): older Pythons drop every binding of the sequence.
+                kept = [line for line in self._window.bind(sequence).split("\n") if name not in line]
+                self._window.bind(sequence, "\n".join(kept))
+                self._window.deletecommand(name)
+            except tk.TclError:
+                pass

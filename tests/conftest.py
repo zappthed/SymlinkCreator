@@ -1,12 +1,9 @@
-import os
-import sys
 import tkinter as tk
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-import gui  # noqa: E402
-import theme  # noqa: E402
+import gui
+import theme
 
 
 @pytest.fixture

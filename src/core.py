@@ -19,7 +19,7 @@ import json
 import os
 import re
 import stat
-import subprocess
+import struct
 import sys
 import tempfile
 import uuid
@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from typing import Callable, Iterator, Optional
 
 APP_NAME = "Symlink Creator"
-APP_VERSION = "1.0.0"
 IS_WINDOWS = os.name == "nt"
 
 SYMLINK = "symlink"
@@ -42,11 +41,15 @@ ERROR_ACCESS_DENIED = 5
 ERROR_NOT_SAME_DEVICE = 17
 ERROR_PRIVILEGE_NOT_HELD = 1314
 ERROR_CANCELLED = 1223
-CREATE_NO_WINDOW = 0x08000000
+FSCTL_SET_REPARSE_POINT = 0x000900A4
 
 
 class LinkError(Exception):
     """A problem with the user's input or the file system, with a readable message."""
+
+
+class ElevationCancelledError(LinkError):
+    """Raised when the user declines or cancels the UAC elevation prompt."""
 
 
 @dataclass
@@ -76,9 +79,13 @@ def natural_key(text: str) -> tuple:
 # --------------------------------------------------------------------------- #
 # Paths
 # --------------------------------------------------------------------------- #
-_PS_ENV = re.compile(r"\$env:([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
-_PERCENT = re.compile(r"%([^%\\/]+)%")
-_DOLLAR = re.compile(r"\$(?:\{([^}]+)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# Matched in a single pass so values containing "$" or "%" are not re-expanded.
+_ENV_TOKEN = re.compile(
+    r"\$env:([A-Za-z_][A-Za-z0-9_]*)"
+    r"|%([^%\\/]+)%"
+    r"|\$(?:\{([^}]+)\}|([A-Za-z_][A-Za-z0-9_]*))",
+    re.IGNORECASE,
+)
 
 
 def _lookup(name: str) -> Optional[str]:
@@ -90,21 +97,39 @@ def _lookup(name: str) -> Optional[str]:
     return value
 
 
-def expand_path(raw: str) -> str:
+def _is_full_path(path: str) -> bool:
+    if IS_WINDOWS:
+        return bool(os.path.splitdrive(path)[0]) and os.path.isabs(path)
+    return os.path.isabs(path)
+
+
+def expand_path(raw: str, *, relative: bool = False) -> str:
     """Expand ``%VAR%``, ``$VAR``, ``${VAR}``, ``$env:VAR`` and a leading ``~``.
 
     ``$HOME`` falls back to the user profile folder on Windows.  Unknown
-    variables are left untouched.  The result is an absolute, normalised path.
+    variables are left untouched.  The result is normalised and made absolute
+    unless ``relative=True`` and the expanded path is relative.
     """
     text = (raw or "").strip().strip('"').strip("'").strip()
     if not text:
         return ""
-    text = _PS_ENV.sub(lambda m: _lookup(m.group(1)) or m.group(0), text)
-    text = _PERCENT.sub(lambda m: _lookup(m.group(1)) or m.group(0), text)
-    text = _DOLLAR.sub(lambda m: _lookup(m.group(1) or m.group(2)) or m.group(0), text)
+    text = _ENV_TOKEN.sub(
+        lambda m: _lookup(m.group(1) or m.group(2) or m.group(3) or m.group(4)) or m.group(0),
+        text,
+    )
     if text == "~" or text.startswith(("~/", "~\\")):
         text = os.path.expanduser("~") + text[1:]
-    return os.path.abspath(os.path.normpath(text))
+    norm = os.path.normpath(text)
+    if relative and not os.path.isabs(norm) and not os.path.splitdrive(norm)[0]:
+        return norm
+    return os.path.abspath(norm)
+
+
+def resolve_target(link: str, target: str) -> str:
+    """Resolve *target* as the OS resolves it from *link*'s parent folder."""
+    if _is_full_path(target):
+        return target
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(link)), target))
 
 
 def suggest_paths(raw: str, folders_only: bool = False, limit: int = 10) -> list[str]:
@@ -170,6 +195,11 @@ def needs_elevation(exc: BaseException) -> bool:
 # --------------------------------------------------------------------------- #
 # Describe / scan
 # --------------------------------------------------------------------------- #
+def _is_volume_mount_target(raw: str) -> bool:
+    lowered = raw.lower()
+    return lowered.startswith(("\\\\?\\volume{", "\\??\\volume{"))
+
+
 def describe_link(path: str, include_hardlinks: bool = True, st: Optional[os.stat_result] = None) -> Optional[LinkInfo]:
     """Return LinkInfo if *path* is a symlink / junction (or hard link), else None."""
     try:
@@ -191,8 +221,10 @@ def describe_link(path: str, include_hardlinks: bool = True, st: Optional[os.sta
         raw = os.readlink(path)
     except OSError:
         raw = ""
+    if kind == JUNCTION and _is_volume_mount_target(raw):
+        return None
     target = strip_extended_prefix(raw)
-    resolved = target if os.path.isabs(target) else os.path.join(os.path.dirname(path), target)
+    resolved = resolve_target(path, target)
     broken = not os.path.exists(resolved)
     if IS_WINDOWS:
         is_dir = bool(getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_DIRECTORY)
@@ -227,10 +259,15 @@ def iter_links(
                 st = entry.stat(follow_symlinks=False)
                 info = describe_link(entry.path, include_hardlinks=False, st=st)
                 if info is None and include_hardlinks and stat.S_ISREG(st.st_mode):
+                    # Omit st so os.lstat fetches st_nlink (scandir omits it on Windows).
                     info = describe_link(entry.path, include_hardlinks=True)
                 if info is not None:
                     yield info
-                elif recursive and stat.S_ISDIR(st.st_mode):
+                elif (
+                    recursive
+                    and stat.S_ISDIR(st.st_mode)
+                    and getattr(st, "st_reparse_tag", 0) not in (IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK)
+                ):
                     subdirs.append(entry.path)
             except OSError:
                 continue
@@ -240,19 +277,104 @@ def iter_links(
 # --------------------------------------------------------------------------- #
 # Create / delete / retarget
 # --------------------------------------------------------------------------- #
-def _make_junction(link: str, target: str) -> None:
-    result = subprocess.run(
-        ["cmd", "/c", "mklink", "/J", link, target],
-        capture_output=True,
-        text=True,
-        creationflags=CREATE_NO_WINDOW,
+def _build_junction_buffer(target: str) -> bytes:
+    """Build a Win32 REPARSE_DATA_BUFFER payload for a directory junction."""
+    clean = strip_extended_prefix(os.path.abspath(target))
+    sub_bytes = ("\\??\\" + clean).encode("utf-16-le")
+    print_bytes = clean.encode("utf-16-le")
+    path_buffer = sub_bytes + b"\x00\x00" + print_bytes + b"\x00\x00"
+    reparse_data_length = 8 + len(path_buffer)
+    return (
+        struct.pack(
+            "<LHHHHHH",
+            IO_REPARSE_TAG_MOUNT_POINT,
+            reparse_data_length,
+            0,
+            0,
+            len(sub_bytes),
+            len(sub_bytes) + 2,
+            len(print_bytes),
+        )
+        + path_buffer
     )
-    if result.returncode != 0:
-        message = (result.stderr or result.stdout or "").strip()
-        lowered = message.lower()
-        if "denied" in lowered or "privilege" in lowered:
-            raise PermissionError(message)
-        raise LinkError(message or "mklink failed to create the junction.")
+
+
+def _make_junction(link: str, target: str) -> None:
+    if not IS_WINDOWS:
+        raise LinkError("Junctions are only supported on Windows.")
+    clean_target = strip_extended_prefix(os.path.abspath(target))
+    if clean_target.startswith("\\\\"):
+        raise LinkError("Junctions can only point to local folders, not network paths.")
+
+    from ctypes import wintypes
+
+    payload = _build_junction_buffer(clean_target)
+    os.mkdir(link)
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.DeviceIoControl.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    generic_write = 0x40000000
+    share_all = 0x00000007
+    open_existing = 3
+    flags = 0x02000000 | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    invalid_handle = wintypes.HANDLE(-1).value
+
+    handle = kernel32.CreateFileW(link, generic_write, share_all, None, open_existing, flags, None)
+    if handle == invalid_handle:
+        err = ctypes.get_last_error()
+        try:
+            os.rmdir(link)
+        except OSError:
+            pass
+        raise ctypes.WinError(err)
+
+    try:
+        returned = wintypes.DWORD(0)
+        ok = kernel32.DeviceIoControl(
+            handle,
+            FSCTL_SET_REPARSE_POINT,
+            payload,
+            len(payload),
+            None,
+            0,
+            ctypes.byref(returned),
+            None,
+        )
+        if not ok:
+            err = ctypes.get_last_error()
+            kernel32.CloseHandle(handle)
+            handle = invalid_handle
+            try:
+                os.rmdir(link)
+            except OSError:
+                pass
+            raise ctypes.WinError(err)
+    finally:
+        if handle != invalid_handle:
+            kernel32.CloseHandle(handle)
 
 
 def _make_link(kind: str, link: str, target: str, is_dir: Optional[bool]) -> None:
@@ -275,21 +397,23 @@ def create_link(kind: str, link: str, target: str, is_dir: Optional[bool] = None
     """Create a link.  Missing parent folders of *link* are created; *target* never is."""
     if not link or not target:
         raise LinkError("Both the link path and the target path are required.")
+    link = os.path.normpath(link)
     if os.path.lexists(link):
         raise LinkError(f"Something already exists at the link path:\n{link}")
 
-    target_exists = os.path.exists(target)
+    resolved_target = resolve_target(link, target) if kind == SYMLINK else target
+    target_exists = os.path.exists(resolved_target)
     if kind in (HARDLINK, JUNCTION) and not target_exists:
         raise LinkError(
             f"The target does not exist:\n{target}\n\n"
             "This tool only creates the link's folder, never the target."
         )
-    if kind == HARDLINK and os.path.isdir(target):
+    if kind == HARDLINK and os.path.isdir(resolved_target):
         raise LinkError("Hard links can only point to files, not folders.")
-    if kind == JUNCTION and not os.path.isdir(target):
+    if kind == JUNCTION and not os.path.isdir(resolved_target):
         raise LinkError("Junctions can only point to folders.")
     if kind == SYMLINK and is_dir is None:
-        is_dir = os.path.isdir(target)
+        is_dir = os.path.isdir(resolved_target)
 
     parent = os.path.dirname(link)
     if parent and not os.path.isdir(parent):
@@ -300,11 +424,11 @@ def create_link(kind: str, link: str, target: str, is_dir: Optional[bool] = None
 
 def delete_link(path: str) -> None:
     """Remove a link itself (never the target).  Refuses to touch real folders/files."""
+    path = os.path.normpath(path)
     info = describe_link(path, include_hardlinks=True)
     if info is None:
         raise LinkError(f"Not a link, refusing to delete:\n{path}")
-    st = os.lstat(path)
-    if info.kind != HARDLINK and IS_WINDOWS and getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_DIRECTORY:
+    if info.kind != HARDLINK and IS_WINDOWS and info.is_dir:
         os.rmdir(path)
     else:
         os.unlink(path)
@@ -316,6 +440,9 @@ def retarget(path: str, new_kind: str, new_target: str, is_dir: Optional[bool] =
     The replacement is created under a temporary name first, so if creating it
     fails (e.g. missing privileges) the original link is left untouched.
     """
+    path = os.path.normpath(path)
+    if not new_target or not new_target.strip():
+        raise LinkError("A new target path is required.")
     info = describe_link(path, include_hardlinks=True)
     if info is None or info.kind == HARDLINK:
         raise LinkError("Only symbolic links and junctions can be edited.")
@@ -324,7 +451,8 @@ def retarget(path: str, new_kind: str, new_target: str, is_dir: Optional[bool] =
     if new_kind == JUNCTION and not os.path.isdir(new_target):
         raise LinkError("Junctions can only point to existing folders.")
     if new_kind == SYMLINK and is_dir is None:
-        is_dir = os.path.isdir(new_target) if os.path.exists(new_target) else info.is_dir
+        resolved = resolve_target(path, new_target)
+        is_dir = os.path.isdir(resolved) if os.path.exists(resolved) else info.is_dir
 
     tmp = f"{path}.new-{uuid.uuid4().hex[:8]}"
     _make_link(new_kind, tmp, new_target, is_dir)
@@ -349,6 +477,15 @@ def execute_job(job: dict) -> None:
         create_link(job["kind"], job["link"], job["target"], job.get("is_dir"))
     elif op == "delete":
         delete_link(job["path"])
+    elif op == "delete_many":
+        failures = []
+        for path in job.get("paths", ()):
+            try:
+                delete_link(path)
+            except (LinkError, OSError) as exc:
+                failures.append(f"{path}: {exc or exc.__class__.__name__}")
+        if failures:
+            raise LinkError("\n".join(failures))
     elif op == "retarget":
         retarget(job["path"], job["new_kind"], job["target"], job.get("is_dir"))
     else:
@@ -414,38 +551,62 @@ def run_elevated(job: dict) -> None:
     info.lpParameters = params
     info.nShow = 0  # SW_HIDE
 
-    kernel32 = ctypes.windll.kernel32
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
-        if ctypes.GetLastError() == ERROR_CANCELLED:
-            raise LinkError("Administrator permission was not granted (the UAC prompt was cancelled).")
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        if ctypes.get_last_error() == ERROR_CANCELLED:
+            raise ElevationCancelledError("Administrator permission was not granted (the UAC prompt was cancelled).")
         raise LinkError("Could not start the elevated helper process.")
 
-    kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
     code = wintypes.DWORD(1)
-    kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
-    kernel32.CloseHandle(info.hProcess)
+    if info.hProcess:
+        try:
+            kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
+            kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        finally:
+            kernel32.CloseHandle(info.hProcess)
 
     message = ""
     try:
         with open(result_file, "r", encoding="utf-8") as fh:
             message = fh.read().strip()
-        os.remove(result_file)
     except OSError:
         pass
+    finally:
+        try:
+            os.remove(result_file)
+        except OSError:
+            pass
     if code.value != 0:
         raise LinkError(message or f"The elevated operation failed (exit code {code.value}).")
 
 
+def _flag_value(argv: list[str], flag: str) -> Optional[str]:
+    if flag not in argv:
+        return None
+    idx = argv.index(flag) + 1
+    if idx >= len(argv):
+        raise LinkError(f"Missing value for {flag}.")
+    return argv[idx]
+
+
 def job_main(argv: list[str]) -> int:
     """Entry point of the elevated helper: ``--job <base64 json> [--result <file>]``."""
-    result_file = argv[argv.index("--result") + 1] if "--result" in argv else None
+    result_file: Optional[str] = None
     message, code = "", 0
     try:
-        job = json.loads(base64.urlsafe_b64decode(argv[argv.index("--job") + 1]).decode("utf-8"))
+        result_file = _flag_value(argv, "--result")
+        raw_job = _flag_value(argv, "--job")
+        if raw_job is None:
+            raise LinkError("Missing --job payload.")
+        job = json.loads(base64.urlsafe_b64decode(raw_job).decode("utf-8"))
         execute_job(job)
     except Exception as exc:  # report anything back to the parent window
         code, message = 1, str(exc) or exc.__class__.__name__
