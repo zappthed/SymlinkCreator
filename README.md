@@ -14,7 +14,7 @@ Written in Python (Tkinter, no third-party runtime dependencies) and packaged as
 - **Manage panel** — scan a directory (optionally including subdirectories) and see every symlink and junction with its target and whether it is broken. Edit a link's target, delete links, or jump to them in Explorer. Hard links can optionally be listed too.
 - **Sortable list** — click a column heading in the Manage panel to sort by it, and again to reverse. Case is ignored and numbers sort naturally (`file2` before `file10`).
 - **Light and dark theme** — choose System, Light or Dark at the top right. System follows the Windows app setting, changes apply immediately, and the choice is remembered.
-- **Custom icon** — use your own window icon, see [Custom icon](#custom-icon).
+- **Replaceable icon** — ships with a bundled app icon, and lets you override it without rebuilding; see [Custom icon](#custom-icon).
 
 ## Link types at a glance
 
@@ -44,10 +44,10 @@ Deleting a link from the panel removes only the link. The target is never touche
 
 ## Custom icon
 
-The app comes without an icon of its own. You can add one:
+The app ships with a bundled icon (`assets/icon.ico`), and you can replace either part:
 
-- **Window and taskbar icon** — put your own `icon.ico` in the same folder as `SymlinkCreator.exe`. It is picked up on the next start, no rebuild needed.
-- **Icon of the `.exe` file in Explorer** — this is baked in at build time. Add `--icon your.ico` to the PyInstaller command in `build.bat` and rebuild.
+- **Window and taskbar icon** — put your own `icon.ico` in the same folder as `SymlinkCreator.exe`. It overrides the bundled icon on the next start, no rebuild needed.
+- **Icon of the `.exe` file in Explorer** — this is baked in at build time. Replace `assets/icon.ico` and rebuild.
 
 Use a multi-size `.ico` (16, 32, 48, 256 px) for best results.
 
@@ -75,6 +75,7 @@ src/gui.py         Tkinter interface
 src/path_entry.py  path box with suggestions
 src/theme.py       light/dark theme and the saved choice
 src/main.py        entry point (GUI, or the elevated helper via --job)
+assets/icon.ico    bundled application icon
 tests/             pytest suite
 build.bat          PyInstaller build script
 ```

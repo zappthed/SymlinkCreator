@@ -208,11 +208,21 @@ def test_suggest_symlink_to_folder_is_a_folder(sandbox):
     head = str(sandbox) + os.sep
     assert core.suggest_paths(head + "sh", folders_only=True) == [f"{head}shortcut{os.sep}"]
 
-def test_find_icon_uses_only_the_users_own_file(monkeypatch, tmp_path):
-    monkeypatch.setattr(core, "app_dir", lambda: str(tmp_path))
+def test_find_icon_prefers_user_file_and_falls_back_to_bundled(monkeypatch, tmp_path):
+    app_folder = tmp_path / "src"
+    app_folder.mkdir()
+    monkeypatch.setattr(core, "app_dir", lambda: str(app_folder))
+    monkeypatch.delattr(core.sys, "_MEIPASS", raising=False)
     assert core.find_icon() is None
-    (tmp_path / "icon.ico").write_bytes(b"x")
-    assert core.find_icon() == str(tmp_path / "icon.ico")
+
+    bundled = tmp_path / "assets" / "icon.ico"
+    bundled.parent.mkdir()
+    bundled.write_bytes(b"bundled")
+    assert core.find_icon() == str(bundled)
+
+    user_icon = app_folder / "icon.ico"
+    user_icon.write_bytes(b"user")
+    assert core.find_icon() == str(user_icon)
 
 
 def test_expand_path_does_not_double_expand(monkeypatch, tmp_path):
