@@ -14,7 +14,7 @@ Written in Python (Tkinter, no third-party runtime dependencies) and packaged as
 - **Manage panel** — scan a directory (optionally including subdirectories) and see every symlink and junction with its target and whether it is broken. Edit a link's target, delete links, or jump to them in Explorer. Hard links can optionally be listed too.
 - **Sortable list** — click a column heading in the Manage panel to sort by it, and again to reverse. Case is ignored and numbers sort naturally (`file2` before `file10`).
 - **Light and dark theme** — choose System, Light or Dark at the top right. System follows the Windows app setting, changes apply immediately, and the choice is remembered.
-- **Replaceable icon** — see [Custom icon](#custom-icon).
+- **Custom icon** — use your own window icon, see [Custom icon](#custom-icon).
 
 ## Link types at a glance
 
@@ -26,7 +26,7 @@ Written in Python (Tkinter, no third-party runtime dependencies) and packaged as
 
 ## Usage
 
-1. Download `SymlinkCreator.exe` (and optionally `icon.ico`) from the [Releases](../../releases) page, or [build it yourself](#building-from-source).
+1. Download `SymlinkCreator.exe` from the [Releases](../../releases) page, or [build it yourself](#building-from-source).
 2. **Create link** tab: choose a type, enter the new link path and the existing target, press **Create link**.
 3. **Manage links** tab: enter a directory, press **Scan**. Double-click a row to change its target, or select rows and press **Delete link**.
 
@@ -44,10 +44,10 @@ Deleting a link from the panel removes only the link. The target is never touche
 
 ## Custom icon
 
-There are two icons, and both are replaceable:
+The app comes without an icon of its own. You can add one:
 
 - **Window and taskbar icon** — put your own `icon.ico` in the same folder as `SymlinkCreator.exe`. It is picked up on the next start, no rebuild needed.
-- **Icon of the `.exe` file in Explorer** — this is baked in at build time. Replace `assets/icon.ico` and rebuild.
+- **Icon of the `.exe` file in Explorer** — this is baked in at build time. Add `--icon your.ico` to the PyInstaller command in `build.bat` and rebuild.
 
 Use a multi-size `.ico` (16, 32, 48, 256 px) for best results.
 
@@ -61,7 +61,7 @@ cd symlink-creator
 build.bat
 ```
 
-The result is `dist\SymlinkCreator.exe` plus `dist\icon.ico`. To run without building: `python src\main.py`.
+The result is `dist\SymlinkCreator.exe`. To run without building: `python src\main.py`.
 
 A GitHub Actions workflow (`.github/workflows/build.yml`) builds the exe on every push and attaches it to releases when you push a `v*` tag.
 
@@ -75,7 +75,6 @@ src/gui.py         Tkinter interface
 src/path_entry.py  path box with suggestions
 src/theme.py       light/dark theme and the saved choice
 src/main.py        entry point (GUI, or the elevated helper via --job)
-assets/icon.ico    default icon
 tests/             pytest suite
 build.bat          PyInstaller build script
 ```

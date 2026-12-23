@@ -459,7 +459,7 @@ def job_main(argv: list[str]) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# Icon lookup (replaceable)
+# Icon lookup
 # --------------------------------------------------------------------------- #
 def app_dir() -> str:
     if getattr(sys, "frozen", False):
@@ -468,13 +468,6 @@ def app_dir() -> str:
 
 
 def find_icon() -> Optional[str]:
-    """Look for ``icon.ico`` next to the exe first (user-replaceable), then the bundled one."""
-    candidates = [os.path.join(app_dir(), "icon.ico")]
-    bundled = getattr(sys, "_MEIPASS", None)
-    if bundled:
-        candidates.append(os.path.join(bundled, "assets", "icon.ico"))
-    candidates.append(os.path.join(app_dir(), "..", "assets", "icon.ico"))
-    for path in candidates:
-        if os.path.isfile(path):
-            return os.path.abspath(path)
-    return None
+    """The user's own ``icon.ico`` next to the exe, if there is one."""
+    path = os.path.join(app_dir(), "icon.ico")
+    return path if os.path.isfile(path) else None

@@ -209,3 +209,9 @@ def test_suggest_symlink_to_folder_is_a_folder(sandbox):
     os.symlink(sandbox / "real", sandbox / "shortcut", target_is_directory=True)
     head = str(sandbox) + os.sep
     assert core.suggest_paths(head + "sh", folders_only=True) == [f"{head}shortcut{os.sep}"]
+
+def test_find_icon_uses_only_the_users_own_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "app_dir", lambda: str(tmp_path))
+    assert core.find_icon() is None
+    (tmp_path / "icon.ico").write_bytes(b"x")
+    assert core.find_icon() == str(tmp_path / "icon.ico")
