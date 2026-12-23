@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import core
+import theme
 from core import HARDLINK, JUNCTION, KIND_LABELS, SYMLINK, LinkError
 
 HINTS = {
@@ -41,13 +42,13 @@ class CreateTab(ttk.Frame):
         for kind in (SYMLINK, HARDLINK, JUNCTION):
             ttk.Radiobutton(box, text=KIND_LABELS[kind], value=kind, variable=self.kind,
                             command=self._update_hint).pack(side="left", padx=(0, 18))
-        self.hint = ttk.Label(self, wraplength=720, foreground="#555555", justify="left")
+        self.hint = ttk.Label(self, wraplength=720, style="Hint.TLabel", justify="left")
         self.hint.grid(row=1, column=1, columnspan=2, sticky="w", pady=(0, 12))
 
         ttk.Label(self, text="Link (new)").grid(row=2, column=0, sticky="w", padx=(0, 10))
         ttk.Entry(self, textvariable=self.link_var).grid(row=2, column=1, sticky="ew")
         ttk.Button(self, text="Browse…", command=self._browse_link).grid(row=2, column=2, padx=(6, 0))
-        self.link_preview = ttk.Label(self, foreground="#555555")
+        self.link_preview = ttk.Label(self, style="Hint.TLabel")
         self.link_preview.grid(row=3, column=1, columnspan=2, sticky="w", pady=(2, 10))
 
         ttk.Label(self, text="Target (existing)").grid(row=4, column=0, sticky="w", padx=(0, 10))
@@ -56,7 +57,7 @@ class CreateTab(ttk.Frame):
         tbtn.grid(row=4, column=2, padx=(6, 0))
         ttk.Button(tbtn, text="File…", command=self._browse_target_file).pack(side="left")
         ttk.Button(tbtn, text="Folder…", command=self._browse_target_dir).pack(side="left", padx=(4, 0))
-        self.target_preview = ttk.Label(self, foreground="#555555")
+        self.target_preview = ttk.Label(self, style="Hint.TLabel")
         self.target_preview.grid(row=5, column=1, columnspan=2, sticky="w", pady=(2, 10))
 
         actions = ttk.Frame(self)
@@ -65,7 +66,7 @@ class CreateTab(ttk.Frame):
         ttk.Button(actions, text="Clear", command=self._clear).pack(side="left", padx=8)
 
         ttk.Label(self, text="Tip: use %LOCALAPPDATA%, %APPDATA%, $HOME, ${USERPROFILE}, $env:TEMP or ~ in either path.",
-                  foreground="#555555").grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 8))
+                  style="Hint.TLabel").grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 8))
 
         logframe = ttk.Frame(self)
         logframe.grid(row=8, column=0, columnspan=3, sticky="nsew")
@@ -192,6 +193,7 @@ class EditDialog(tk.Toplevel):
         self.bind("<Return>", lambda _e: self._save())
         self.bind("<Escape>", lambda _e: self.destroy())
         entry.focus_set()
+        master.winfo_toplevel().theme.paint(self)
         self.grab_set()
         self.wait_window(self)
 
@@ -246,7 +248,6 @@ class ManageTab(ttk.Frame):
         for key, title, width, stretch in self.COLUMNS:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, stretch=stretch, anchor="w")
-        self.tree.tag_configure("broken", foreground="#b00020")
         ys = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -261,7 +262,7 @@ class ManageTab(ttk.Frame):
         ttk.Button(bar, text="Edit target…", command=self.edit).pack(side="left")
         ttk.Button(bar, text="Delete link", command=self.delete).pack(side="left", padx=6)
         ttk.Button(bar, text="Show in Explorer", command=self.reveal).pack(side="left")
-        ttk.Label(bar, textvariable=self.status, foreground="#555555").pack(side="right")
+        ttk.Label(bar, textvariable=self.status, style="Hint.TLabel").pack(side="right")
 
     # -- scanning -------------------------------------------------------- #
     def _browse(self):
@@ -407,15 +408,27 @@ class App(tk.Tk):
                 self.iconbitmap(default=icon)
             except tk.TclError:
                 pass
-        style = ttk.Style(self)
-        for theme in ("vista", "clam"):
-            if theme in style.theme_names():
-                style.theme_use(theme)
-                break
+        self.theme = theme.ThemeManager(self)
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True, padx=8, pady=8)
-        notebook.add(CreateTab(notebook), text="Create link")
-        notebook.add(ManageTab(notebook), text="Manage links")
+        self.create_tab = CreateTab(notebook)
+        self.manage_tab = ManageTab(notebook)
+        notebook.add(self.create_tab, text="Create link")
+        notebook.add(self.manage_tab, text="Manage links")
+
+        selector = ttk.Frame(self)
+        selector.place(relx=1.0, x=-8, y=4, anchor="ne")
+        ttk.Label(selector, text="Theme:").pack(side="left", padx=(0, 6))
+        modes = [mode.capitalize() for mode in (theme.SYSTEM, theme.LIGHT, theme.DARK)]
+        self.theme_box = ttk.Combobox(selector, values=modes, state="readonly", width=8)
+        self.theme_box.set(self.theme.mode.capitalize())
+        self.theme_box.pack(side="left")
+        self.theme_box.bind("<<ComboboxSelected>>", self._change_theme)
+        self.theme.apply()
+
+    def _change_theme(self, _event):
+        self.theme_box.selection_clear()
+        self.theme.set_mode(self.theme_box.get().lower())
 
 
 def run():

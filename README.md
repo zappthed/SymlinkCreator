@@ -11,6 +11,7 @@ Written in Python (Tkinter, no third-party runtime dependencies) and packaged as
 - **Creates the link's folder, never the target** — missing parent folders of the new link are created automatically. If the target does not exist, the tool refuses (or, for symlinks, asks before creating a dangling link) instead of inventing it.
 - **Runs as administrator when needed** — if Windows answers *access denied* or *privilege not held*, the operation is re-run through a UAC prompt. The main window stays unprivileged.
 - **Manage panel** — scan a directory (optionally including subdirectories) and see every symlink and junction with its target and whether it is broken. Edit a link's target, delete links, or jump to them in Explorer. Hard links can optionally be listed too.
+- **Light and dark theme** — choose System, Light or Dark at the top right. System follows the Windows app setting, changes apply immediately, and the choice is remembered.
 - **Replaceable icon** — see [Custom icon](#custom-icon).
 
 ## Link types at a glance
@@ -69,9 +70,10 @@ Run the tests with `python -m pytest tests`. Tests that create symlinks are skip
 ```
 src/core.py      link logic, scanning, path expansion, elevation (no GUI)
 src/gui.py       Tkinter interface
+src/theme.py     light/dark theme and the saved choice
 src/main.py      entry point (GUI, or the elevated helper via --job)
 assets/icon.ico  default icon
-tests/           pytest suite for core.py
+tests/           pytest suite
 build.bat        PyInstaller build script
 ```
 
@@ -85,6 +87,7 @@ When an operation fails with *access denied*, the app starts itself again with t
 - Hard links cannot be retargeted: delete the name and create a new link.
 - A hard link has no "target", so the panel shows how many names share the file; each name is listed.
 - Junction targets must exist and be folders.
+- Dialogs drawn by Windows (message boxes and file pickers) may stay light in dark mode.
 
 ## License
 
